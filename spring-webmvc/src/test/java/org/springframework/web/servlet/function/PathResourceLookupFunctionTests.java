@@ -17,11 +17,15 @@
 package org.springframework.web.servlet.function;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Optional;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -126,6 +130,32 @@ class PathResourceLookupFunctionTests {
 		ServerRequest request = initRequest("GET", "/resources/" + requestPath);
 
 		assertThat(function.apply(request)).isEmpty();
+	}
+
+	@Test  // CVE-2026-41843
+	void protectedDirectoryIsRejectedRegardlessOfCase(@TempDir Path temporaryFolder) throws Exception {
+		Path locationFolder = Files.createDirectory(temporaryFolder.resolve("public"));
+		Files.write(locationFolder.resolve("response.txt"), "public".getBytes(StandardCharsets.UTF_8));
+		Path webInf = Files.createDirectory(locationFolder.resolve("web-inf"));
+		Files.write(webInf.resolve("web.xml"), "secret".getBytes(StandardCharsets.UTF_8));
+		Path metaInf = Files.createDirectory(locationFolder.resolve("meta-inf"));
+		Files.write(metaInf.resolve("MANIFEST.MF"), "secret".getBytes(StandardCharsets.UTF_8));
+
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(locationFolder.toString() + "/"));
+
+		// A legitimate resource under the location is still served
+		assertThat(function.apply(initRequest("GET", "/resources/response.txt"))).isPresent();
+
+		// Lower/mixed case variants of the protected directories must be rejected
+		assertThat(function.apply(initRequest("GET", "/resources/web-inf/web.xml"))).isEmpty();
+		assertThat(function.apply(initRequest("GET", "/resources/Web-Inf/web.xml"))).isEmpty();
+		assertThat(function.apply(initRequest("GET", "/resources/meta-inf/MANIFEST.MF"))).isEmpty();
+		assertThat(function.apply(initRequest("GET", "/resources/Meta-Inf/MANIFEST.MF"))).isEmpty();
+
+		// ... including encoded variants
+		assertThat(function.apply(initRequest("GET", "/resources/%77eb-inf/web.xml"))).isEmpty();
+		assertThat(function.apply(initRequest("GET", "/resources/%6Deta-inf/MANIFEST.MF"))).isEmpty();
 	}
 
 	private static Resource fileSystemLocation() throws Exception {

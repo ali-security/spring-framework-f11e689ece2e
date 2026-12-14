@@ -19,10 +19,14 @@ package org.springframework.web.reactive.function.server;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
@@ -134,6 +138,31 @@ public class PathResourceLookupFunctionTests {
 		Mono<Resource> result = function.apply(initRequest("/resources/" + requestPath));
 
 		StepVerifier.create(result).expectComplete().verify();
+	}
+
+	@Test  // CVE-2026-41843
+	public void protectedDirectoryIsRejectedRegardlessOfCase(@TempDir Path temporaryFolder) throws Exception {
+		Path locationFolder = Files.createDirectory(temporaryFolder.resolve("public"));
+		Files.write(locationFolder.resolve("response.txt"), "public".getBytes(StandardCharsets.UTF_8));
+		Path webInf = Files.createDirectory(locationFolder.resolve("web-inf"));
+		Files.write(webInf.resolve("web.xml"), "secret".getBytes(StandardCharsets.UTF_8));
+		Path metaInf = Files.createDirectory(locationFolder.resolve("meta-inf"));
+		Files.write(metaInf.resolve("MANIFEST.MF"), "secret".getBytes(StandardCharsets.UTF_8));
+
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**",
+				new FileSystemResource(locationFolder.toString() + "/"));
+
+		// A legitimate resource under the location is still served
+		StepVerifier.create(function.apply(initRequest("/resources/response.txt")))
+				.expectNextCount(1)
+				.expectComplete()
+				.verify();
+
+		// Lower/mixed case variants of the protected directories must be rejected, encoded ones too
+		for (String path : new String[] {"web-inf/web.xml", "Web-Inf/web.xml", "meta-inf/MANIFEST.MF",
+				"Meta-Inf/MANIFEST.MF", "%77eb-inf/web.xml", "%6Deta-inf/MANIFEST.MF"}) {
+			StepVerifier.create(function.apply(initRequest("/resources/" + path))).expectComplete().verify();
+		}
 	}
 
 	private static Resource fileSystemLocation() throws Exception {

@@ -18,6 +18,8 @@ package org.springframework.web.reactive.result.view.script;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +33,7 @@ import javax.script.ScriptEngine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledForJreRange;
+import org.junit.jupiter.api.io.TempDir;
 
 import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.context.ApplicationContextException;
@@ -241,6 +244,26 @@ public class ScriptTemplateViewTests {
 		for (String location : escapeLocations("log4j2-test.xml")) {
 			assertThat(this.view.getResource(location)).as(location).isNull();
 		}
+	}
+
+	@Test  // CVE-2026-41843
+	public void getResourceRejectsProtectedDirectoryRegardlessOfCase(@TempDir Path temporaryFolder) throws Exception {
+		Path location = Files.createDirectory(temporaryFolder.resolve("templates"));
+		Files.write(location.resolve("template.txt"), "public".getBytes(StandardCharsets.UTF_8));
+		Files.write(Files.createDirectory(location.resolve("web-inf")).resolve("template.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		Files.write(Files.createDirectory(location.resolve("Meta-Inf")).resolve("template.txt"),
+				"secret".getBytes(StandardCharsets.UTF_8));
+		this.context.refresh();
+		this.view.setEngine(mock(InvocableScriptEngine.class));
+		this.configurer.setRenderFunction("render");
+		this.view.setResourceLoaderPath(location.toUri().toString());
+		this.view.setApplicationContext(this.context);
+
+		assertThat(this.view.getResource("template.txt")).isNotNull();
+		assertThat(this.view.getResource("web-inf/template.txt")).isNull();
+		assertThat(this.view.getResource("Meta-Inf/template.txt")).isNull();
+		assertThat(this.view.getResource("%77eb-inf/template.txt")).isNull();
 	}
 
 	/**
